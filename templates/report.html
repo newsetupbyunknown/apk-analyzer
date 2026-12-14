@@ -1,0 +1,285 @@
+{% extends "base.html" %}
+{% block title %}Report - {{ r.meta.app_label or r.meta.package or r.meta.filename }}{% endblock %}
+{% block content %}
+
+<section class="card rep-head">
+  <div class="ring-wrap">
+    <svg viewBox="0 0 120 120" width="130" height="130">
+      <circle cx="60" cy="60" r="52" class="ring-bg"/>
+      <circle cx="60" cy="60" r="52" class="ring-fg grade-{{ r.score.grade }}"
+              stroke-dasharray="{{ '%.0f' | format(326.7 * r.score.risk / 100) }} 326.7"
+              transform="rotate(-90 60 60)"/>
+    </svg>
+    <div class="ring-center">
+      <div class="ring-score">{{ r.score.risk }}</div>
+      <div class="ring-grade">grade {{ r.score.grade }}</div>
+    </div>
+  </div>
+  <div class="rep-id">
+    <h1>{{ r.meta.app_label or r.meta.package or r.meta.filename }}</h1>
+    <p class="mono muted">{{ r.meta.package or "?" }}{% if r.meta.version_name %} &middot; v{{ r.meta.version_name }} ({{ r.meta.version_code }}){% endif %} &middot; {{ r.meta.filename }}</p>
+    <p class="mono muted">SHA-256: {{ (r.meta.apk_sha256 or "?")[:32] }}...</p>
+    <div class="chips">
+      <span class="chip">SDK {{ r.meta.min_sdk or "?" }} -> {{ r.meta.target_sdk or "?" }}</span>
+      <span class="chip">{{ r.meta.file_size | hsize }}</span>
+      <span class="chip">scanned {{ r.meta.scanned_at }}</span>
+      <span class="chip">{{ r.meta.duration_sec }}s</span>
+      {% if r.meta.splits %}<span class="chip warn">APK-set ({{ r.meta.splits | length }} splits)</span>{% endif %}
+      {% for f in r.meta.frameworks or [] %}<span class="chip">{{ f }}</span>{% endfor %}
+    </div>
+    <div class="actions no-print">
+      <a class="btn" href="/api/report/{{ job_id }}/download">Download JSON</a>
+      <button class="btn" onclick="window.print()">Print / PDF</button>
+      <a class="btn ghost" href="/">Scan another APK</a>
+    </div>
+  </div>
+  <div class="sev-box">
+    {% for s in ["critical", "high", "medium", "low", "info"] %}
+      <div class="sev-line"><span class="sev sev-{{ s }}">{{ s }}</span>
+        <span class="sev-count">{{ r.findings | selectattr("severity", "equalto", s) | list | length }}</span></div>
+    {% endfor %}
+  </div>
+</section>
+
+{% if r.score.risk >= 65 %}
+<section class="card banner bad-banner">
+  <b>High-risk APK.</b> {{ r.score.legend }} Multiple serious issues were found - review every
+  critical/high finding below before trusting this app.
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Risk score breakdown</h2>
+  <p class="muted">{{ r.score.legend }}</p>
+  <div class="tblwrap"><table>
+    <thead><tr><th>Risk group</th><th>Points</th><th>Share</th></tr></thead>
+    <tbody>
+      {% for d in r.score.drivers %}
+      <tr><td>{{ d.label }}</td><td>{{ d.points }}</td><td>{{ d.share }}%</td></tr>
+      {% endfor %}
+      {% if not r.score.drivers %}<tr><td colspan="3" class="muted">No scored findings.</td></tr>{% endif %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <h2>Data collection &amp; exfiltration assessment</h2>
+  <p>{{ r.exfiltration.note }}</p>
+  <div class="cols">
+    <div>
+      <h3>Sensitive data sources ({{ r.exfiltration.data_sources | length }})</h3>
+      <ul class="plain-list">
+        {% for s in r.exfiltration.data_sources %}<li>{{ s }}</li>{% endfor %}
+        {% if not r.exfiltration.data_sources %}<li class="muted">None detected</li>{% endif %}
+      </ul>
+    </div>
+    <div>
+      <h3>Tracker / SDK hosts</h3>
+      <div class="chips">
+        {% for h in r.exfiltration.tracker_hosts %}<span class="chip warn">{{ h }}</span>{% endfor %}
+        {% if not r.exfiltration.tracker_hosts %}<span class="muted">none</span>{% endif %}
+      </div>
+      <h3 style="margin-top:12px">Unknown endpoints</h3>
+      <div class="chips">
+        {% for h in r.exfiltration.unknown_hosts %}<span class="chip bad">{{ h }}</span>{% endfor %}
+        {% if not r.exfiltration.unknown_hosts %}<span class="muted">none</span>{% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Findings ({{ r.findings | length }}{% if r.findings_truncated %} of {{ r.findings | length + r.findings_truncated }}{% endif %})</h2>
+  <div class="filters no-print">
+    <input id="fSearch" class="inp" type="text" placeholder="Search findings...">
+    <select id="fSev" class="inp">
+      <option value="">All severities</option>
+      <option value="critical">Critical</option>
+      <option value="high">High</option>
+      <option value="medium">Medium</option>
+      <option value="low">Low</option>
+      <option value="info">Info</option>
+    </select>
+    <select id="fGroup" class="inp">
+      <option value="">All groups</option>
+      {% for g in ["secrets", "crypto", "code_risks", "cert_risks", "permissions_risks", "network", "storage"] %}
+      <option value="{{ g }}">{{ g.replace("_", " ") }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="tblwrap">
+    <table class="findings">
+      <thead><tr><th>Severity</th><th>Title</th><th>Evidence</th><th>Location</th><th>x</th></tr></thead>
+      <tbody id="findingsBody">
+        {% for f in r.findings %}
+        <tr data-sev="{{ f.severity }}" data-group="{{ f.group }}">
+          <td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td>
+          <td>
+            <b>{{ f.title }}</b><br>
+            <span class="muted small">{{ f.note }}</span>
+            {% if f.value %}<div class="mono evid">{{ f.value }}</div>{% endif %}
+            {% if f.context %}<div class="mono ctx">{{ f.context }}</div>{% endif %}
+          </td>
+          <td class="muted small">{{ f.category }}</td>
+          <td class="mono small wrap">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</td>
+          <td>{{ f.count if f.count > 1 else "" }}</td>
+        </tr>
+        {% endfor %}
+        {% if not r.findings %}<tr><td colspan="5" class="muted">No findings - clean scan.</td></tr>{% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% if r.findings_truncated %}<p class="muted">+{{ r.findings_truncated }} more findings in the JSON report (rendering capped).</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Permissions ({{ r.permissions.total }})</h2>
+  {% for g in ["dangerous", "special", "signature", "custom", "normal"] %}
+    {% set arr = r.permissions.groups.get(g, []) if r.permissions.groups is mapping else [] %}
+    {% if arr %}
+    <h3 class="perm-h">{{ g | capitalize }} ({{ arr | length }})</h3>
+    <div class="tblwrap"><table>
+      <thead><tr><th>Permission</th><th>Risk note</th><th>Points</th></tr></thead>
+      <tbody>
+        {% for p in arr %}
+        <tr><td class="mono wrap">{{ p.name }}</td>
+            <td class="small">{{ p.note or "-" }}</td>
+            <td>{{ p.points if p.points else "" }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% endif %}
+  {% endfor %}
+  {% if r.permissions.flags %}
+    <h3 class="perm-h">Permission flags</h3>
+    <ul class="flags">
+      {% for f in r.permissions.flags %}
+      <li><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span> <b>{{ f.title }}</b> - {{ f.note }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Signing certificate</h2>
+  {% if r.cert.status == "ok" %}
+  <div class="cols">
+    <div class="tblwrap"><table>
+      <tbody>
+        <tr><th>Subject</th><td class="mono wrap">{{ r.cert.subject or "?" }}</td></tr>
+        <tr><th>Issuer</th><td class="mono wrap">{{ r.cert.issuer or "?" }}</td></tr>
+        <tr><th>Valid</th><td class="mono">{{ r.cert.valid_from or "?" }} -> {{ r.cert.valid_until or "?" }}{% if r.cert.expired %} <span class="sev sev-high">expired</span>{% endif %}{% if r.cert.self_signed %} <span class="sev sev-info">self-signed</span>{% endif %}</td></tr>
+        <tr><th>Key</th><td class="mono">{{ r.cert.key_algorithm or "?" }} {{ r.cert.key_bits or "?" }} bits</td></tr>
+        <tr><th>Sig alg</th><td class="mono">{{ r.cert.signature_algorithm or "?" }}</td></tr>
+        <tr><th>SHA-256</th><td class="mono wrap small">{{ r.cert.sha256 or r.cert.sha256_from_apksigner or "?" }}</td></tr>
+      </tbody>
+    </table></div>
+    <div>
+      <h3>Signature schemes</h3>
+      <div class="chips">
+        {% for k in ["v1", "v2", "v3", "v4"] %}
+          {% if r.cert.schemes.get(k) %}<span class="chip good">{{ k }} OK</span>
+          {% elif r.cert.schemes.get(k) == False %}<span class="chip">{{ k }} absent</span>
+          {% else %}<span class="chip muted">{{ k }} unknown</span>{% endif %}
+        {% endfor %}
+      </div>
+      <p class="muted small">Source: {{ r.cert.source or "apksigner only" }}</p>
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">{{ r.cert.notes or "Certificate information unavailable for this APK." }}</p>
+  {% endif %}
+  {% if r.cert.risks %}
+  <ul class="flags">
+    {% for c in r.cert.risks %}
+    <li><span class="sev sev-{{ c[0] }}">{{ c[0] }}</span> <b>{{ c[1] }}</b> - {{ c[2] }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Endpoints ({{ r.endpoints.groups | map(attribute='items') | map('length') | sum }} unique)</h2>
+  {% for g in r.endpoints.groups %}
+  <h3 class="perm-h">{{ g.label }} ({{ g['items'] | length }})</h3>
+  <div class="tblwrap"><table>
+    <thead><tr><th>Endpoint / host</th><th>Host</th><th>First seen</th><th>Hits</th></tr></thead>
+    <tbody>
+      {% for e in g['items'][:80] %}
+      <tr>
+        <td class="mono wrap{% if e.scheme == 'http' %} clearhttp{% endif %}">{{ e.value }}</td>
+        <td class="mono small">{{ e.host }}</td>
+        <td class="mono small wrap">{{ e.file }}{% if e.line %}:{{ e.line }}{% endif %}</td>
+        <td>{{ e.count if e.count > 1 else "" }}</td>
+      </tr>
+      {% endfor %}
+      {% if g['items'] | length > 80 %}<tr><td colspan="4" class="muted">+{{ g['items'] | length - 80 }} more in JSON report</td></tr>{% endif %}
+    </tbody>
+  </table></div>
+  {% endfor %}
+  {% if not r.endpoints.groups %}<p class="muted">No network endpoints found.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Tracker / SDK fingerprint ({{ r.trackers | length }})</h2>
+  <div class="chips">
+    {% for t in r.trackers %}
+    <span class="chip">{{ t.name }} <span class="muted">[{{ t.kind }}]</span></span>
+    {% endfor %}
+    {% if not r.trackers %}<span class="muted">No known tracker SDKs detected.</span>{% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Scan quality</h2>
+  <div class="stat-grid">
+    <div class="stat"><div class="n">{{ r.meta.stats.text_files_scanned }}</div><div class="l">text files scanned</div></div>
+    <div class="stat"><div class="n">{{ r.meta.stats.binary_files_scanned }}</div><div class="l">binaries string-scanned</div></div>
+    <div class="stat"><div class="n">{{ r.meta.stats.urls_found }}</div><div class="l">URLs extracted</div></div>
+    <div class="stat"><div class="n">{{ r.meta.stats.domains_found }}</div><div class="l">bare domains</div></div>
+    <div class="stat"><div class="n">{{ r.meta.stats.ips_found }}</div><div class="l">IP addresses</div></div>
+  </div>
+  {% if r.meta.warnings %}
+  <h3>Warnings</h3>
+  <ul class="plain-list muted">
+    {% for w in r.meta.warnings %}<li>{{ w }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <h3>Files with most findings</h3>
+  <ul class="plain-list mono small">
+    {% for f in r.files_most_flagged %}<li>{{ f.file }} ({{ f.count }})</li>{% endfor %}
+  </ul>
+  <details class="no-print">
+    <summary>Tool versions &amp; raw tool log</summary>
+    <p class="mono small">{% for k, v in r.meta.tool_versions.items() %}{{ k }}: {{ v or "unavailable" }}<br>{% endfor %}</p>
+    {% for k, v in r.meta.logs.items() %}
+    <h4>{{ k }}</h4>
+    <pre class="toollog">{{ v[:3000] }}</pre>
+    {% endfor %}
+  </details>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var q = document.getElementById("fSearch");
+  var sev = document.getElementById("fSev");
+  var grp = document.getElementById("fGroup");
+  var rows = document.querySelectorAll("#findingsBody tr");
+  function apply() {
+    var t = (q.value || "").toLowerCase();
+    var s = sev.value, g = grp.value;
+    rows.forEach(function (tr) {
+      var okS = !s || tr.getAttribute("data-sev") === s;
+      var okG = !g || tr.getAttribute("data-group") === g;
+      var okT = !t || tr.textContent.toLowerCase().indexOf(t) >= 0;
+      tr.style.display = (okS && okG && okT) ? "" : "none";
+    });
+  }
+  q.addEventListener("input", apply);
+  sev.addEventListener("change", apply);
+  grp.addEventListener("change", apply);
+})();
+</script>
+{% endblock %}

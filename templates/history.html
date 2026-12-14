@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Running now</h2>
+  {% if running %}
+    {% for j in running %}
+    <div class="hist-row" onclick="location.href='/analysis/{{ j.id }}'">
+      <div class="hname"><b>{{ j.filename }}</b>
+        <div class="hist-sub">{{ j.status }} - {{ j.stage }} ({{ j.pct }}%)</div></div>
+      <span class="sev sev-info">live</span>
+    </div>
+    {% endfor %}
+  {% else %}<p class="muted">No active scans.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Recent reports (last {{ items | length }})</h2>
+  {% if items %}
+  <div class="tblwrap"><table>
+    <thead><tr><th>Grade</th><th>App</th><th>Package</th><th>File</th><th>Score</th><th>Scanned</th><th></th></tr></thead>
+    <tbody>
+      {% for it in items %}
+      <tr>
+        <td><span class="grade-badge grade-{{ it.grade }}">{{ it.grade }}</span></td>
+        <td>{{ it.app_label or "-" }}</td>
+        <td class="mono small wrap">{{ it.package or "-" }}</td>
+        <td class="small">{{ it.filename }}</td>
+        <td>{{ it.score }}</td>
+        <td class="muted small">{{ it.scanned_at }}</td>
+        <td><a class="btn small" href="/report/{{ it.id }}">Open</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No saved reports yet. Reports are kept for the retention window (RETENTION_HOURS) and then deleted.</p>
+  {% endif %}
+</section>
+{% endblock %}

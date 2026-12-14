@@ -157,7 +157,8 @@ def index(request: Request):
     return templates.TemplateResponse(
         "index.html",
         {"request": request, "max_upload_mb": MAX_UPLOAD_MB,
-         "allowed": " ".join(sorted(ALLOWED_SUFFIX)), "version": APP_VERSION},
+         "allowed": " ".join(sorted(ALLOWED_SUFFIX)), "version": APP_VERSION,
+         "retention_hours": int(RETENTION_HOURS)},
     )
 
 

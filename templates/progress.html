@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Analyzing {{ job.filename }}{% endblock %}
+{% block content %}
+<section class="card center">
+  <h1 id="stageTitle">{{ job.stage }}</h1>
+  <div class="bar big"><div id="bar" class="fill" style="width: {{ job.pct }}%"></div></div>
+  <p class="muted" id="pctText">{{ job.pct }}% - keep this tab open; analysis runs on the server</p>
+  <div class="filemeta">{{ job.filename }} ({{ (job.size / 1048576) | round(1) }} MB) &middot; queued {{ job.created }}</div>
+  <div id="errBox" class="err hidden"></div>
+</section>
+
+<section class="card">
+  <h3>Live pipeline log</h3>
+  <div id="logBox" class="log mono">{% for line in job.log %}{{ line }}
+{% endfor %}</div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var id = "{{ job_id }}";
+  var bar = document.getElementById("bar");
+  var pctText = document.getElementById("pctText");
+  var title = document.getElementById("stageTitle");
+  var logBox = document.getElementById("logBox");
+  var errBox = document.getElementById("errBox");
+  var lastLogLen = -1;
+
+  function poll() {
+    fetch("/api/analysis/" + id).then(function (r) { return r.json(); }).then(function (j) {
+      if (j.status === "done") {
+        bar.style.width = "100%";
+        title.textContent = "Analysis complete - opening report...";
+        setTimeout(function () { window.location.replace("/report/" + id); }, 400);
+        return;
+      }
+      if (j.status === "error") {
+        bar.style.width = "100%";
+        bar.classList.add("fill-error");
+        title.textContent = "Analysis failed";
+        errBox.textContent = j.error || "Unknown error";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      bar.style.width = (j.pct || 0) + "%";
+      pctText.textContent = (j.pct || 0) + "% - keep this tab open; analysis runs on the server";
+      title.textContent = j.stage || "Working...";
+      if (j.log && j.log.length !== lastLogLen) {
+        lastLogLen = j.log.length;
+        logBox.textContent = j.log.join("\n");
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+      setTimeout(poll, 1500);
+    }).catch(function () { setTimeout(poll, 2500); });
+  }
+  poll();
+})();
+</script>
+{% endblock %}

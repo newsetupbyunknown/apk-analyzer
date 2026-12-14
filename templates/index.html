@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}APK Security Analyzer - Upload{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Deep APK security analysis</h1>
+  <p class="sub">Decompiles with <b>jadx</b> + <b>apktool</b>, then scans every file line-by-line for
+  hardcoded secrets, crypto keys, API endpoints, permissions, tracker SDKs and fraud indicators -
+  100% offline on this server.</p>
+</section>
+
+<section class="card">
+  <div id="dropzone" class="dropzone">
+    <input type="file" id="fileInput" accept=".apk,.apks,.xapk,.apkm,.zip" hidden>
+    <svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true">
+      <path fill="none" stroke="#22d3ee" stroke-width="1.6"
+            d="M12 16V4m0 0L7 9m5-5l5 5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+    </svg>
+    <p class="dz-main"><b>Drop your APK here</b> or click to choose</p>
+    <p class="muted">Accepted: {{ allowed }} &middot; up to {{ max_upload_mb }} MB</p>
+  </div>
+
+  <div id="uploadBox" class="hidden">
+    <div class="filemeta" id="fileMeta"></div>
+    <div class="bar"><div id="uploadBar" class="fill"></div></div>
+    <p class="muted" id="uploadStage">Uploading...</p>
+  </div>
+  <p id="errBox" class="err hidden"></p>
+</section>
+
+<section class="grid">
+  <div class="card small">
+    <h3>Secrets &amp; keys</h3>
+    <p>AWS/Google/Stripe API keys, JWT tokens, PEM private keys, high-entropy Base64,
+    hardcoded AES keys &amp; IVs (SecretKeySpec / IvParameterSpec), weak ciphers (ECB, DES, RC4).</p>
+  </div>
+  <div class="card small">
+    <h3>Endpoints &amp; data flow</h3>
+    <p>Every URL, domain and IP is extracted and classified: backend APIs, analytics/trackers,
+    ad networks, cloud storage, payments - plus cleartext-HTTP and Firebase database warnings.</p>
+  </div>
+  <div class="card small">
+    <h3>Permissions &amp; fraud signals</h3>
+    <p>Full manifest permission classification with risk notes, surveillance-combo detection,
+    accessibility/overlay abuse, signing-certificate checks (debug key, weak/expired certs).</p>
+  </div>
+  <div class="card small">
+    <h3>Trackers &amp; SDKs</h3>
+    <p>30+ tracker/SDK fingerprints (AdMob, Facebook, AppsFlyer, Adjust, OneSignal, Crashlytics,
+    Pangle, Tencent...) plus packer detection so you know what is hidden.</p>
+  </div>
+</section>
+
+<section class="card">
+  <h3>How it works</h3>
+  <ol class="steps">
+    <li>Upload APK / APK-set (base.apk is analyzed; splits are listed)</li>
+    <li>jadx decompiles DEX to Java sources; apktool decodes resources &amp; manifest</li>
+    <li>apksigner + openssl parse the signing certificate (v1/v2/v3 schemes, key size, expiry)</li>
+    <li>The scanner walks every decompiled file line-by-line with ~40 detection rules</li>
+    <li>Binary libraries get a strings-scan for secrets and endpoints</li>
+    <li>You get a scored report (A-F) with file:line evidence and fix recommendations</li>
+  </ol>
+  <p class="muted">Typical scan time: 1-6 minutes depending on APK size and server resources.
+  Results are stored for {{ retention_hours }}h (RETENTION_HOURS env var) and then auto-deleted.</p>
+</section>
+
+<section class="card note">
+  <b>Authorized use only.</b> This tool performs static analysis of files you upload.
+  Use it on your own apps, or apps you are explicitly authorized to review (security audits,
+  scam-app investigation). Do not upload apps you have no right to analyze.
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var dz = document.getElementById("dropzone");
+  var input = document.getElementById("fileInput");
+  var box = document.getElementById("uploadBox");
+  var meta = document.getElementById("fileMeta");
+  var bar = document.getElementById("uploadBar");
+  var stage = document.getElementById("uploadStage");
+  var err = document.getElementById("errBox");
+  var MAX = {{ max_upload_mb }} * 1024 * 1024;
+  var okExts = ["apk", "apks", "xapk", "apkm", "zip"];
+
+  function showErr(m) { err.textContent = m; err.classList.remove("hidden"); }
+  function hideErr() { err.classList.add("hidden"); }
+
+  function pick(f) {
+    hideErr();
+    if (!f) return;
+    var ext = f.name.split(".").pop().toLowerCase();
+    if (okExts.indexOf(ext) < 0) { showErr("Unsupported file type ." + ext); return; }
+    if (f.size > MAX) { showErr("File exceeds the {{ max_upload_mb }} MB limit"); return; }
+    upload(f);
+  }
+
+  function upload(f) {
+    dz.classList.add("hidden");
+    box.classList.remove("hidden");
+    meta.textContent = f.name + " (" + (f.size / 1048576).toFixed(1) + " MB)";
+    var fd = new FormData();
+    fd.append("file", f);
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/analyze");
+    xhr.upload.onprogress = function (e) {
+      if (e.lengthComputable) {
+        var pct = Math.round((e.loaded / e.total) * 100);
+        bar.style.width = pct + "%";
+        stage.textContent = "Uploading... " + pct + "%";
+      }
+    };
+    xhr.onload = function () {
+      if (xhr.status === 200) {
+        var j = JSON.parse(xhr.responseText);
+        stage.textContent = "Queued. Opening analysis page...";
+        window.location.href = j.redirect || ("/analysis/" + j.id);
+      } else {
+        var d = "Upload failed (" + xhr.status + ")";
+        try { d = JSON.parse(xhr.responseText).detail || d; } catch (e) {}
+        showErr(d);
+        dz.classList.remove("hidden");
+        box.classList.add("hidden");
+      }
+    };
+    xhr.onerror = function () {
+      showErr("Network error during upload.");
+      dz.classList.remove("hidden");
+      box.classList.add("hidden");
+    };
+    xhr.send(fd);
+  }
+
+  dz.addEventListener("click", function () { input.click(); });
+  input.addEventListener("change", function () { pick(input.files[0]); });
+  ["dragover", "dragenter"].forEach(function (ev) {
+    dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.add("drag"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.remove("drag"); });
+  });
+  dz.addEventListener("drop", function (e) {
+    if (e.dataTransfer.files.length) pick(e.dataTransfer.files[0]);
+  });
+})();
+</script>
+{% endblock %}
