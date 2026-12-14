@@ -87,6 +87,7 @@ default; 150+ MB APKs want 2g+ and patience.
 
 | Symptom | Fix |
 |---|---|
+| `CANNOT LINK EXECUTABLE "git": library "libcrypto.so.N" not found` | Partial upgrade happened - run `pkg upgrade -y` (full upgrade), then retry the clone |
 | `openjdk-17` not found | Termux is the Play Store build - reinstall from F-Droid/GitHub |
 | `E: unable to locate package aapt` | Harmless - the scan continues; badging info is skipped. Optional: use prebuilt binaries from `rendiix/termux-aapt` on GitHub |
 | jadx fails on a big APK | Raise `JAVA_MAX_HEAP` (see table above) and retry |

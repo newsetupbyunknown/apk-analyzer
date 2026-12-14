@@ -8,8 +8,10 @@ ok()   { echo -e "${GREEN}  OK: $1${NC}"; }
 warn() { echo -e "${YEL}  WARN: $1${NC}"; }
 
 # ---------- 1. base packages ----------
-step "1/6 Installing base packages (python, java 17, apktool, cloudflared...)"
+step "1/6 Upgrading all packages first (fixes 'libcrypto not found' errors)"
 pkg update -y || true
+pkg upgrade -y || warn "upgrade had issues - if a tool says 'CANNOT LINK EXECUTABLE', run: pkg upgrade -y"
+step "Installing base packages (python, java 17, apktool, cloudflared...)"
 pkg install -y python git unzip curl openssl cloudflared || exit 1
 pkg install -y openjdk-17 || { warn "openjdk-17 failed - make sure Termux is from F-Droid/GitHub, not Play Store"; exit 1; }
 pkg install -y apktool   || warn "apktool unavailable - app resources will be skipped, scan still works"
