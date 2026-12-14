@@ -16,7 +16,7 @@ minutes for the first image build.
 3. If asked, authorize Render to access your GitHub repos and select
    `newsetupbyunknown/apk-analyzer`
 4. Render reads `render.yaml` (web service on the free plan + env vars + health check)
-5. Click **Apply** / **Create Resources**
+5. Click **Apply** / **Create Resources** (on newer UIs: **Deploy Blueprint**)
 6. First build downloads jadx + apktool + Android build-tools: wait ~5-10 min
 7. Open your service URL (e.g. `https://apk-analyzer.onrender.com`)
 
