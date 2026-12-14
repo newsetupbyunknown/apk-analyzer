@@ -1,0 +1,19 @@
+version: "3.8"
+
+services:
+  apk-analyzer:
+    build: .
+    container_name: apk-analyzer
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - MAX_UPLOAD_MB=300
+      - MAX_CONCURRENT_SCANS=1
+      - TOOL_TIMEOUT_MIN=30
+      - JAVA_MAX_HEAP=2g
+      - RETENTION_HOURS=24
+      - DATA_DIR=/data
+    volumes:
+      - ./data:/data

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: apk-analyzer
+    runtime: docker
+    plan: free             # 512 MB RAM + sleeps when idle. Upgrade to "starter" (paid)
+                           # for big APKs / no sleep. No disk needed on free plan.
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: JAVA_MAX_HEAP
+        value: 460m    # stay inside the 512 MB free-instance limit; raise on paid plans
+      - key: MAX_UPLOAD_MB
+        value: "300"
+      - key: TOOL_TIMEOUT_MIN
+        value: "30"
+      - key: RETENTION_HOURS
+        value: "24"
+      - key: DATA_DIR
+        value: /tmp/apk-analyzer
