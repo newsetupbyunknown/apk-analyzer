@@ -54,7 +54,10 @@ ok "code at $(pwd)"
 # ---------- 5. python deps ----------
 step "5/6 Installing python dependencies (fastapi, uvicorn, jinja2...)"
 pip install --upgrade pip >/dev/null 2>&1 || true
-pip install -r requirements.txt || exit 1
+# Termux has no prebuilt wheels for uvicorn[standard]'s C extensions (uvloop,
+# httptools, watchfiles) - pip would compile them for 10+ minutes on the phone.
+# Plain uvicorn (h11, pure Python) works exactly the same for this app.
+pip install "fastapi==0.115.6" "uvicorn==0.34.0" "python-multipart==0.0.20" "jinja2==3.1.5" || exit 1
 ok "python deps"
 
 # ---------- 6. tool check ----------
