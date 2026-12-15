@@ -24,12 +24,16 @@
       <span class="chip">{{ r.meta.file_size | hsize }}</span>
       <span class="chip">scanned {{ r.meta.scanned_at }}</span>
       <span class="chip">{{ r.meta.duration_sec }}s</span>
+      {% if r.meta.scan_mode %}<span class="chip">{{ r.meta.scan_mode }} scan</span>{% endif %}
+      {% if r.meta.cached_from_sha %}<span class="chip good">cache hit</span>{% endif %}
       {% if r.meta.splits %}<span class="chip warn">APK-set ({{ r.meta.splits | length }} splits)</span>{% endif %}
       {% for f in r.meta.frameworks or [] %}<span class="chip">{{ f }}</span>{% endfor %}
     </div>
     <div class="actions no-print">
       <a class="btn" href="/api/report/{{ job_id }}/download">Download JSON</a>
       <button class="btn" onclick="window.print()">Print / PDF</button>
+      <a class="btn ghost" href="/browse/{{ job_id }}">Browse sources</a>
+      <a class="btn ghost" href="/diff">Compare</a>
       <a class="btn ghost" href="/">Scan another APK</a>
     </div>
   </div>
@@ -45,6 +49,100 @@
 <section class="card banner bad-banner">
   <b>High-risk APK.</b> {{ r.score.legend }} Multiple serious issues were found - review every
   critical/high finding below before trusting this app.
+</section>
+{% endif %}
+
+{% if r.packers %}
+<section class="card banner bad-banner">
+  <b>Packer detected:</b> {% for p in r.packers %}{{ p.family }}{% if not loop.last %}, {% endif %}{% endfor %}.
+  The real code is likely encrypted - static findings below are incomplete by design.
+</section>
+{% endif %}
+{% if r.tamper %}
+<section class="card banner bad-banner">
+  <b>Modified / patched build detected:</b> {% for t in r.tamper %}{{ t.name }}{% if not loop.last %}, {% endif %}{% endfor %}.
+  This APK shows signatures of hooking/patching frameworks - it was likely unpacked, modified and re-signed.
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Malware family verdict <span class="muted small">(offline heuristic engine)</span></h2>
+  {% if r.verdict %}
+  <div class="verdict-grid">
+    <div>
+      <div class="verdict-family">{{ r.verdict.family }}</div>
+      <p>{{ r.verdict.note }}</p>
+      <p class="muted small">{{ r.verdict.disclaimer }}</p>
+    </div>
+    <div class="verdict-meters">
+      <div class="meter"><span>confidence</span>
+        <div class="bar"><div class="fill" style="width: {{ r.verdict.confidence }}%"></div></div>
+        <b>{{ r.verdict.confidence }}%</b></div>
+      <div class="meter"><span>fraud likelihood</span>
+        <div class="bar"><div class="fill fill-bad" style="width: {{ r.verdict.fraud_likelihood }}%"></div></div>
+        <b>{{ r.verdict.fraud_likelihood }}%</b></div>
+    </div>
+  </div>
+  {% if r.verdict.signals %}
+    <h3>Signals behind this verdict</h3>
+    <ul class="flags">
+      {% for s in r.verdict.signals %}<li>{{ s }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  {% if r.verdict.top_matches %}
+    <div class="chips" style="margin-top:8px">
+      {% for m in r.verdict.top_matches %}<span class="chip">{{ m.family }} ({{ m.points }} pts)</span>{% endfor %}
+    </div>
+  {% endif %}
+  {% endif %}
+</section>
+
+{% if r.cve %}
+<section class="card">
+  <h2>Known-vulnerable libraries ({{ r.cve | length }})</h2>
+  <p class="muted">Version banners found inside the APK matched an offline CVE database. Matching is
+  best-effort: "nothing found" means "not checked", not "safe".</p>
+  <div class="tblwrap"><table>
+    <thead><tr><th>Severity</th><th>Library</th><th>CVE / advisory</th><th>Issue</th><th>Fix</th><th>Found in</th></tr></thead>
+    <tbody>
+      {% for c in r.cve %}
+      <tr>
+        <td><span class="sev sev-{{ c.sev }}">{{ c.sev }}</span></td>
+        <td><b>{{ c.lib }}</b> {{ c.version }}</td>
+        <td class="mono small">{{ c.cve }}</td>
+        <td class="small">{{ c.desc }}</td>
+        <td class="small">{{ c.fix }}</td>
+        <td class="mono small wrap">{{ c.evidence | join(', ') }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+
+{% if r.behavior_map and (r.behavior_map.sources or r.behavior_map.destinations) %}
+<section class="card">
+  <h2>Behavior map <span class="muted small">(data sources to network destinations)</span></h2>
+  <div class="bmap">
+    <div class="bcol">
+      <h4>Sensitive sources</h4>
+      {% for s in r.behavior_map.sources %}<span class="chip warn">{{ s }}</span>{% endfor %}
+      {% if not r.behavior_map.sources %}<p class="muted small">none detected</p>{% endif %}
+    </div>
+    <div class="barrow">{% for e in r.behavior_map.edges %}{% if e.from == 'sources' and e.to == 'behaviors' %}<span class="chip">{{ e.label }} &rarr;</span>{% endif %}{% endfor %}</div>
+    <div class="bcol">
+      <h4>Code behaviors</h4>
+      {% for s in r.behavior_map.behaviors %}<span class="chip">{{ s }}</span>{% endfor %}
+      {% if not r.behavior_map.behaviors %}<p class="muted small">none detected</p>{% endif %}
+    </div>
+    <div class="barrow">{% for e in r.behavior_map.edges %}{% if e.to == 'destinations' %}<span class="chip">{{ e.label }} &rarr;</span>{% endif %}{% endfor %}</div>
+    <div class="bcol">
+      <h4>Network destinations</h4>
+      {% for s in r.behavior_map.destinations %}<span class="chip bad">{{ s }}</span>{% endfor %}
+      {% if not r.behavior_map.destinations %}<p class="muted small">none detected</p>{% endif %}
+    </div>
+  </div>
+  <p class="muted small">{{ r.behavior_map.note }}</p>
 </section>
 {% endif %}
 
@@ -119,6 +217,12 @@
             <span class="muted small">{{ f.note }}</span>
             {% if f.value %}<div class="mono evid">{{ f.value }}</div>{% endif %}
             {% if f.context %}<div class="mono ctx">{{ f.context }}</div>{% endif %}
+            {% if f.severity in ('critical', 'high') %}
+            <div class="ai-why no-print" data-finding='{{ f | tojson | e }}'>
+              <button class="btn tiny ai-explain-btn">Why? (AI)</button>
+              <div class="ai-out hidden"></div>
+            </div>
+            {% endif %}
           </td>
           <td class="muted small">{{ f.category }}</td>
           <td class="mono small wrap">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</td>
@@ -220,6 +324,31 @@
   {% if not r.endpoints.groups %}<p class="muted">No network endpoints found.</p>{% endif %}
 </section>
 
+{% if r.manifest_intel and (r.manifest_intel.deep_links or r.manifest_intel.exported or r.manifest_intel.nsc) %}
+<section class="card">
+  <h2>Manifest intel</h2>
+  {% if r.manifest_intel.deep_links %}
+    <h3>Deep links ({{ r.manifest_intel.deep_links | length }})</h3>
+    <div class="chips">{% for d in r.manifest_intel.deep_links %}<span class="chip mono">{{ d }}</span>{% endfor %}</div>
+  {% endif %}
+  {% if r.manifest_intel.exported %}
+    <h3 style="margin-top:12px">Exported components ({{ r.manifest_intel.exported_count }})</h3>
+    <div class="tblwrap"><table>
+      <thead><tr><th>Kind</th><th>Component</th><th>Permission required</th></tr></thead>
+      <tbody>
+        {% for e in r.manifest_intel.exported %}
+        <tr><td>{{ e.kind }}</td><td class="mono wrap">{{ e.name }}</td>
+            <td>{% if e.has_permission %}<span class="chip good">yes</span>{% else %}<span class="chip bad">no</span>{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+  {% endif %}
+  {% if r.manifest_intel.nsc %}
+    <p class="muted small" style="margin-top:10px">Network security config: <span class="mono">{{ r.manifest_intel.nsc }}</span></p>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="card">
   <h2>Tracker / SDK fingerprint ({{ r.trackers | length }})</h2>
   <div class="chips">
@@ -238,7 +367,16 @@
     <div class="stat"><div class="n">{{ r.meta.stats.urls_found }}</div><div class="l">URLs extracted</div></div>
     <div class="stat"><div class="n">{{ r.meta.stats.domains_found }}</div><div class="l">bare domains</div></div>
     <div class="stat"><div class="n">{{ r.meta.stats.ips_found }}</div><div class="l">IP addresses</div></div>
+    {% if r.meta.stats.get("utf16_strings") %}<div class="stat"><div class="n">{{ r.meta.stats["utf16_strings"] }}</div><div class="l">UTF-16 strings</div></div>{% endif %}
+    {% if r.meta.stats.get("emails_found") %}<div class="stat"><div class="n">{{ r.meta.stats["emails_found"] }}</div><div class="l">email addresses</div></div>{% endif %}
+    {% if r.meta.stats.get("cve_hits") %}<div class="stat"><div class="n">{{ r.meta.stats["cve_hits"] }}</div><div class="l">CVE hits</div></div>{% endif %}
   </div>
+  {% if r.emails %}
+  <details>
+    <summary>Email addresses found ({{ r.emails | length }})</summary>
+    <div class="chips" style="margin-top:8px">{% for e in r.emails %}<span class="chip mono">{{ e.email }}{% if e.count > 1 %} x{{ e.count }}{% endif %}</span>{% endfor %}</div>
+  </details>
+  {% endif %}
   {% if r.meta.warnings %}
   <h3>Warnings</h3>
   <ul class="plain-list muted">
@@ -258,6 +396,44 @@
     {% endfor %}
   </details>
 </section>
+
+{% if ai_ready %}
+<section class="card no-print" id="aiPanel">
+  <h2>AI analysis <span class="muted small">(Gemini - optional, data leaves this device only when you click)</span></h2>
+  <div class="ai-actions">
+    <button class="btn" id="aiVerdictBtn">AI verdict card</button>
+    <button class="btn" id="aiTriageBtn">Smart triage</button>
+    <button class="btn" id="aiHindiBtn">Hindi summary</button>
+    <button class="btn" id="aiCaseBtn">AI case file</button>
+    <a class="btn ghost hidden" id="aiCaseDl" href="/api/ai/casefile/{{ job_id }}/download">Download case file</a>
+  </div>
+  <div id="aiOut" class="ai-out ai-main"></div>
+
+  <h3 style="margin-top:16px">Chat about this report</h3>
+  <div class="ai-chat">
+    <div id="chatLog" class="ai-chatlog"></div>
+    <div class="ai-chatbar">
+      <input id="chatIn" class="inp" placeholder="e.g. Why grade {{ r.score.grade }}? Which finding is the most serious?">
+      <button class="btn" id="chatSend">Send</button>
+    </div>
+  </div>
+
+  <h3 style="margin-top:16px">Code deep-dive</h3>
+  <p class="muted small">Paste any decompiled snippet (or load one from the <a href="/browse/{{ job_id }}">source browser</a>) and ask what it really does.</p>
+  <textarea id="codeIn" class="inp" rows="6" placeholder="paste jadx / smali code here..."></textarea>
+  <div class="ai-actions" style="margin-top:8px">
+    <input id="codeQ" class="inp" style="flex:1" placeholder="optional question">
+    <button class="btn" id="codeBtn">Analyze code</button>
+  </div>
+</section>
+{% elif not ai_ready %}
+<section class="card no-print">
+  <h2>AI analysis <span class="chip warn">not configured</span></h2>
+  <p class="muted">Set <b>GEMINI_API_KEY</b> in the server environment (never in files) and restart
+  to enable AI verdict cards, smart triage, chat, code deep-dive, Hindi summary and case files.
+  Everything else in this report is 100% offline and fully functional.</p>
+</section>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -280,6 +456,123 @@
   q.addEventListener("input", apply);
   sev.addEventListener("change", apply);
   grp.addEventListener("change", apply);
+})();
+
+(function () {
+  var JOB = "{{ job_id }}";
+  var AI_READY = {{ 'true' if ai_ready else 'false' }};
+  function esc(s) { var d = document.createElement("div"); d.textContent = s == null ? "" : String(s); return d.innerHTML; }
+
+  function postJSON(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json(); });
+  }
+
+  function renderMain(out) {
+    var el = document.getElementById("aiOut");
+    if (!out.ok) { el.innerHTML = "<p class='err'>" + esc(out.error || "AI unavailable") + "</p>"; return; }
+    var html = "";
+    if (out.model) html += "<p class='muted small'>model: " + esc(out.model) + (out.cached ? " (cached)" : "") + "</p>";
+    html += "<div class='ai-text'>" + esc(out.text).replace(/\n/g, "<br>") + "</div>";
+    el.innerHTML = html;
+    if (out.data) {
+      var d = out.data;
+      var card = "";
+      if (d.verdict_headline) {
+        card += "<div class='ai-card'>";
+        card += "<div class='verdict-family'>" + esc(d.verdict_headline) + "</div>";
+        if (typeof d.fraud_likelihood !== "undefined") card += "<p><b>Fraud likelihood: " + esc(d.fraud_likelihood) + "%</b></p>";
+        if (d.plain_summary) card += "<p>" + esc(d.plain_summary) + "</p>";
+        if (d.key_reasons && d.key_reasons.length) card += "<ul class='flags'>" + d.key_reasons.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>";
+        if (d.legit_possibility) card += "<p class='muted small'><b>Could it be legit?</b> " + esc(d.legit_possibility) + "</p>";
+        if (d.recommendation) card += "<p><b>Recommendation:</b> " + esc(d.recommendation) + "</p>";
+        card += "</div>";
+        el.innerHTML = card + el.innerHTML;
+      } else if (d.important && d.important.length) {
+        card += "<div class='ai-card'><h3 class='perm-h'>Findings that actually matter</h3><ul class='flags'>";
+        d.important.forEach(function (x) { card += "<li><b>" + esc(x.title) + "</b> - " + esc(x.why) + "</li>"; });
+        card += "</ul>";
+        if (d.noise_summary) card += "<p class='muted small'>" + esc(d.noise_summary) + "</p>";
+        card += "</div>";
+        el.innerHTML = card + el.innerHTML;
+      }
+    }
+  }
+
+  function bind(id, url, bodyFn) {
+    var b = document.getElementById(id);
+    if (!b) return;
+    b.addEventListener("click", function () {
+      var out = document.getElementById("aiOut");
+      out.innerHTML = "<p class='muted'>AI is thinking... (up to a minute on first use)</p>";
+      postJSON(url, bodyFn ? bodyFn() : {}).then(renderMain).catch(function (e) {
+        out.innerHTML = "<p class='err'>" + esc(String(e)) + "</p>";
+      });
+    });
+  }
+  if (AI_READY) {
+    bind("aiVerdictBtn", "/api/ai/verdict/" + JOB);
+    bind("aiTriageBtn", "/api/ai/triage/" + JOB);
+    bind("aiHindiBtn", "/api/ai/hindi/" + JOB);
+    bind("aiCaseBtn", "/api/ai/casefile/" + JOB);
+    bind("codeBtn", "/api/ai/code/" + JOB, function () {
+      return { code: document.getElementById("codeIn").value, question: document.getElementById("codeQ").value };
+    });
+
+    var caseBtn = document.getElementById("aiCaseBtn");
+    if (caseBtn) caseBtn.addEventListener("click", function () {
+      var dl = document.getElementById("aiCaseDl");
+      if (dl) setTimeout(function () { dl.classList.remove("hidden"); }, 4000);
+    });
+
+    var send = document.getElementById("chatSend");
+    var inp = document.getElementById("chatIn");
+    if (send && inp) {
+      function push(msg, cls) {
+        var log = document.getElementById("chatLog");
+        var div = document.createElement("div");
+        div.className = "ai-msg " + cls;
+        div.innerHTML = esc(msg).replace(/\n/g, "<br>");
+        log.appendChild(div);
+        log.scrollTop = log.scrollHeight;
+      }
+      send.addEventListener("click", function () {
+        var q = inp.value.trim();
+        if (!q) return;
+        inp.value = "";
+        push(q, "me");
+        push("...", "ai thinking");
+        postJSON("/api/ai/chat/" + JOB, { question: q }).then(function (out) {
+          var log = document.getElementById("chatLog");
+          log.lastChild.remove();
+          push(out.ok ? out.text : (out.error || "AI unavailable"), "ai");
+        });
+      });
+      inp.addEventListener("keydown", function (e) { if (e.key === "Enter") send.click(); });
+    }
+  }
+
+  // per-finding explain buttons
+  document.querySelectorAll(".ai-why").forEach(function (wrap) {
+    var btn = wrap.querySelector(".ai-explain-btn");
+    var out = wrap.querySelector(".ai-out");
+    if (!btn) return;
+    btn.addEventListener("click", function () {
+      if (!AI_READY) { out.classList.remove("hidden"); out.innerHTML = "<p class='err'>AI not configured.</p>"; return; }
+      var f;
+      try { f = JSON.parse(wrap.getAttribute("data-finding")); } catch (e) { f = {}; }
+      out.classList.remove("hidden");
+      out.innerHTML = "<p class='muted'>AI is thinking...</p>";
+      postJSON("/api/ai/explain/" + JOB, f).then(function (res) {
+        if (!res.ok) { out.innerHTML = "<p class='err'>" + esc(res.error || "AI unavailable") + "</p>"; return; }
+        var t = res.text.replace(/\n/g, "<br>");
+        out.innerHTML = "<div class='ai-card small-card'><p class='muted small'>model: " + esc(res.model || "") + (res.cached ? " (cached)" : "") + "</p><div class='ai-text'>" + t + "</div></div>";
+      });
+    });
+  });
 })();
 </script>
 {% endblock %}
