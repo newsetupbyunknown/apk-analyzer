@@ -95,6 +95,45 @@ default; 150+ MB APKs want 2g+ and patience.
 | Upload very slow from laptop | Use the LAN IP, stay on the same Wi-Fi band (5 GHz) |
 | Port already in use | Another app uses 8000: `python -m uvicorn main:app --host 0.0.0.0 --port 8080` |
 
+## 7. Upgrade to v2.0 (new features)
+
+The v2.0 build adds: Fast/Deep scan modes, instant SHA cache, scan-from-URL,
+report diff, decompiled source browser, CVE detection, packer/tamper detection,
+malware-family verdict, behavior map, Tools page with QR sharing, PWA install and
+an optional Gemini AI layer. Upgrade steps (copy-paste):
+
+```bash
+cd ~/apk-analyzer
+git pull
+pip install "qrcode==8.2" "httpx==0.28.1"
+```
+
+Then restart the server (`bash run-termux.sh`). Old data in `~/apk-analyzer-data`
+stays valid.
+
+### Optional: enable the AI layer (Gemini)
+
+The AI features (verdict card, smart triage, per-finding "Why?", chat, code
+deep-dive, Hindi summary, case file) need a Google AI Studio key. The key is read
+from an environment variable ONLY - it is never stored in any file, report or the
+Git repo:
+
+```bash
+nano ~/.bashrc
+# scroll to the APK-ANALYZER-ENV block and add one line:
+# export GEMINI_API_KEY="paste-your-key-here"
+# save (Ctrl+O, Enter, Ctrl+X), then:
+source ~/.bashrc
+bash run-termux.sh
+```
+
+Notes:
+- Without a key everything else still works 100% offline.
+- AI responses are cached on disk (`~/apk-analyzer-data/ai_cache`) to save quota.
+- **Do not enable AI while sharing the public cloudflared link** - visitors would
+  spend your Gemini quota. Keep AI for your own localhost use, or clear the AI
+  cache from the Tools page as needed.
+
 ## Move to a VPS later
 
 The exact same code runs on any Linux VPS with Docker:
