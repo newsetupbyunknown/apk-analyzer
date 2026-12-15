@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Tools & system{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Tools &amp; system</h1>
+  <p class="sub">Server URLs, QR sharing, storage status, cache controls and AI configuration.</p>
+</section>
+
+<section class="grid">
+  <div class="card small">
+    <h3>Share URLs</h3>
+    <p class="mono">Local:&nbsp; {{ local_url }}</p>
+    {% for ip in lan_ips %}
+    <p class="mono">Wi-Fi:&nbsp; http://{{ ip }}:8000</p>
+    {% endfor %}
+    <p class="muted">Public link for friends: run <code>cloudflared tunnel --url http://localhost:8000</code>
+    in a second Termux session and share the trycloudflare.com URL it prints.</p>
+    <div class="qrwrap">
+      <img id="qrimg" alt="QR code" width="180" height="180">
+      <select id="qrUrl" class="inp" style="margin-top:8px">
+        <option value="{{ local_url }}">{{ local_url }}</option>
+        {% for ip in lan_ips %}
+        <option value="http://{{ ip }}:8000">http://{{ ip }}:8000</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="card small">
+    <h3>Storage &amp; config</h3>
+    <table class="tbl">
+      <tr><td>Data dir</td><td class="mono">{{ data_dir }}</td></tr>
+      <tr><td>Stored reports</td><td>{{ reports_count }} files ({{ reports_mb }} MB)</td></tr>
+      <tr><td>Decompiled trees</td><td>{{ work_mb }} MB (auto-delete after {{ retention_hours }}h)</td></tr>
+      <tr><td>SHA cache</td><td>{{ cache_entries }} entries (same APK = instant report)</td></tr>
+      <tr><td>Upload limit</td><td>{{ max_upload_mb }} MB</td></tr>
+      <tr><td>Default mode</td><td>{{ default_mode }}</td></tr>
+    </table>
+    <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap">
+      <button id="clrCache" class="btn ghost">Clear SHA cache</button>
+      <button id="clrAi" class="btn ghost">Clear AI cache</button>
+    </div>
+    <p id="clrMsg" class="muted" style="margin-top:8px"></p>
+  </div>
+
+  <div class="card small">
+    <h3>AI (optional)</h3>
+    {% if ai.enabled %}
+    <p><span class="chip ok">Enabled</span> model: <b>{{ ai.model }}</b></p>
+    <p class="muted">Key source: <b>GEMINI_API_KEY</b> environment variable - it is never stored in
+    files or reports. AI responses are cached on disk to save quota. Without the key everything else
+    works fully offline.</p>
+    <p class="muted">Public tunnel warning: if AI is enabled while the cloudflared link is shared,
+    visitors can spend your Gemini quota. Keep AI off or use the localhost URL for testing.</p>
+    {% else %}
+    <p><span class="chip warn">Disabled</span></p>
+    <p class="muted">To enable: add your key in Termux <code>~/.bashrc</code> as
+    <code>export GEMINI_API_KEY="..."</code>, then restart the server. The analyzer works 100% offline
+    without it.</p>
+    {% endif %}
+    <p class="muted" style="margin-top:8px">Model override: <code>export AI_MODEL=gemini-2.5-flash</code>.
+    JSON API docs: <a href="/docs">/docs</a>.</p>
+  </div>
+
+  <div class="card small">
+    <h3>Quick links</h3>
+    <p><a href="/diff">Diff - compare two scans</a></p>
+    <p><a href="/history">History - all stored reports</a></p>
+    <p><a href="/docs">API docs (OpenAPI/Swagger)</a></p>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+function refreshQr() {
+  document.getElementById("qrimg").src = "/tools/qr.svg?url=" + encodeURIComponent(document.getElementById("qrUrl").value) + "&t=" + Date.now();
+}
+document.getElementById("qrUrl").addEventListener("change", refreshQr);
+refreshQr();
+document.getElementById("clrCache").addEventListener("click", function () {
+  fetch("/api/tools/clear-cache", { method: "POST" })
+    .then(function (r) { return r.json(); })
+    .then(function (j) { document.getElementById("clrMsg").textContent = "Cleared " + j.cleared + " cache entries."; });
+});
+document.getElementById("clrAi").addEventListener("click", function () {
+  fetch("/api/tools/clear-ai-cache", { method: "POST" })
+    .then(function (r) { return r.json(); })
+    .then(function (j) { document.getElementById("clrMsg").textContent = "Cleared " + j.cleared + " AI cache entries."; });
+});
+</script>
+{% endblock %}

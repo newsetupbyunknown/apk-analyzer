@@ -3,8 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
   <title>{% block title %}APK Security Analyzer{% endblock %}</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2322d3ee' d='M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z'/%3E%3C/svg%3E">
+  <link rel="apple-touch-icon" href="/static/icons/icon.svg">
   <link rel="stylesheet" href="/static/style.css">
   {% block head %}{% endblock %}
 </head>
@@ -17,6 +20,9 @@
   <nav>
     <a href="/">New Scan</a>
     <a href="/history">History</a>
+    <a href="/diff">Diff</a>
+    <a href="/tools">Tools</a>
+    <a href="/docs">API</a>
   </nav>
 </header>
 <main>
@@ -26,5 +32,10 @@
   <span>APK Security Analyzer v{{ version }} &middot; offline static analysis for authorized security research</span>
 </footer>
 {% block scripts %}{% endblock %}
+<script>
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
+  navigator.serviceWorker.register("/static/sw.js").catch(function () {});
+}
+</script>
 </body>
 </html>

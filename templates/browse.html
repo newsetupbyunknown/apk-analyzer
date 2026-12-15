@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Source Browser - {{ report_id }}{% endblock %}
+{% block head %}<style>
+.browse-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+@media (min-width: 900px) { .browse-grid { grid-template-columns: 340px 1fr; } }
+.tree { max-height: 46vh; overflow: auto; font-size: 13px; }
+.tree .trow { display: flex; align-items: center; gap: 6px; padding: 3px 6px; cursor: pointer; border-radius: 6px; }
+.tree .trow:hover { background: rgba(34,211,238,.08); }
+.tree .trow.dir { color: #7dd3fc; font-weight: 600; }
+.tree .trow.file { color: var(--text); }
+.tree .trow .sz { margin-left: auto; color: var(--muted); font-size: 11px; }
+.crumb { font-size: 12px; color: var(--muted); word-break: break-all; }
+.viewer { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+  background: #0a0f1a; border: 1px solid rgba(148,163,184,.18); border-radius: 10px;
+  padding: 10px; max-height: 60vh; overflow: auto; white-space: pre; line-height: 1.45; }
+.viewer .ln { color: #475569; user-select: none; margin-right: 12px; }
+.sresults { max-height: 52vh; overflow: auto; font-size: 13px; }
+.sresults .srow { padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.sresults .srow:hover { background: rgba(34,211,238,.08); }
+.sresults .sfile { color: #7dd3fc; font-size: 11.5px; }
+.searchbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+</style>{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Decompiled source browser <span class="chip">{{ root }} tree</span></h2>
+  <p class="muted">Browse the jadx/apktool output of scan <b>{{ report_id }}</b>, grep it with text or
+  regex, and open any file. When finished, <a href="/report/{{ report_id }}">return to the report</a>
+  or <a href="/browse/{{ report_id }}/source.zip">download the full sources as .zip</a>.</p>
+</section>
+
+<section class="browse-grid">
+  <section class="card">
+    <h3>Search in sources</h3>
+    <div class="searchbar">
+      <input id="q" class="inp" type="text" placeholder="search text or regex..." style="flex:1;min-width:160px">
+      <label class="muted"><input type="checkbox" id="rx"> regex</label>
+    </div>
+    <div class="searchbar" style="margin-top:8px">
+      <button id="go" class="btn">Search</button>
+      <span id="sstat" class="muted"></span>
+    </div>
+    <div id="sresults" class="sresults" style="margin-top:10px"></div>
+  </section>
+
+  <section class="card">
+    <div class="crumb" id="crumb">{{ root }}/</div>
+    <div id="tree" class="tree" style="margin-top:8px"></div>
+    <div id="viewer" class="viewer" style="display:none;margin-top:10px"></div>
+    <div id="fmeta" class="muted" style="margin-top:6px"></div>
+  </section>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+var JOB = "{{ report_id }}";
+var cwd = "";
+var treeEl = document.getElementById("tree");
+var crumbEl = document.getElementById("crumb");
+var viewerEl = document.getElementById("viewer");
+var fmetaEl = document.getElementById("fmeta");
+
+function esc(s) { var d = document.createElement("div"); d.textContent = s == null ? "" : String(s); return d.innerHTML; }
+function fmtSize(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(1) + " MB";
+}
+
+function loadDir(path) {
+  cwd = path || "";
+  viewerEl.style.display = "none";
+  fmetaEl.textContent = "";
+  fetch("/api/browse/" + JOB + "/ls?path=" + encodeURIComponent(cwd))
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (j.detail) { treeEl.innerHTML = "<p class='err'>" + esc(j.detail) + "</p>"; return; }
+      crumbEl.innerHTML = "{{ root }}/" + esc(cwd);
+      var html = "";
+      if (cwd) {
+        var parent = cwd.split("/");
+        parent.pop();
+        html += "<div class='trow dir' data-p='" + esc(parent.join("/")) + "'>&#8617; ..</div>";
+      }
+      j.dirs.forEach(function (d) {
+        html += "<div class='trow dir' data-p='" + esc(d.path) + "'>&#128449; " + esc(d.name) + "</div>";
+      });
+      j.files.forEach(function (f) {
+        html += "<div class='trow file' data-p='" + esc(f.path) + "'># " + esc(f.name) +
+                "<span class='sz'>" + fmtSize(f.size) + "</span></div>";
+      });
+      treeEl.innerHTML = html || "<p class='muted'>(empty)</p>";
+    })
+    .catch(function () { treeEl.innerHTML = "<p class='err'>Failed to load directory.</p>"; });
+}
+
+treeEl.addEventListener("click", function (e) {
+  var row = e.target.closest(".trow");
+  if (!row) return;
+  loadDir(row.dataset.p);
+});
+
+function openFile(path) {
+  fetch("/api/browse/" + JOB + "/file?path=" + encodeURIComponent(path))
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (j.detail) { fmetaEl.textContent = j.detail; return; }
+      if (j.binary) {
+        viewerEl.style.display = "block";
+        viewerEl.textContent = "[binary file - " + fmtSize(j.size) + " - not shown]";
+        fmetaEl.textContent = path;
+        return;
+      }
+      viewerEl.style.display = "block";
+      viewerEl.innerHTML = j.content.split("\n").map(function (ln, i) {
+        return "<div><span class='ln'>" + (i + 1) + "</span>" + esc(ln) + "</div>";
+      }).join("");
+      fmetaEl.textContent = path + (j.truncated ? " (truncated to 400 KB)" : "") + " - " + fmtSize(j.size);
+    });
+}
+
+document.getElementById("go").addEventListener("click", doSearch);
+document.getElementById("q").addEventListener("keydown", function (e) { if (e.key === "Enter") doSearch(); });
+
+function doSearch() {
+  var q = document.getElementById("q").value.trim();
+  var rx = document.getElementById("rx").checked ? "1" : "0";
+  var stat = document.getElementById("sstat");
+  var res = document.getElementById("sresults");
+  if (q.length < 2) { stat.textContent = "min 2 chars"; return; }
+  stat.textContent = "searching...";
+  res.innerHTML = "";
+  fetch("/api/browse/" + JOB + "/search?q=" + encodeURIComponent(q) +
+        "&regex=" + rx + "&path=" + encodeURIComponent(cwd))
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (j.detail) { stat.textContent = j.detail; return; }
+      stat.textContent = j.results.length + " hits in " + j.files_searched + " files" + (j.truncated ? " (capped)" : "");
+      res.innerHTML = j.results.map(function (h) {
+        return "<div class='srow' data-f='" + esc(h.file) + "'><div class='sfile'>" + esc(h.file) + ":" + h.line + "</div>" + esc(h.text) + "</div>";
+      }).join("") || "<p class='muted'>no hits</p>";
+    })
+    .catch(function () { stat.textContent = "search failed"; });
+}
+
+document.getElementById("sresults").addEventListener("click", function (e) {
+  var row = e.target.closest(".srow");
+  if (row) openFile(row.dataset.f);
+});
+
+loadDir("");
+</script>
+{% endblock %}

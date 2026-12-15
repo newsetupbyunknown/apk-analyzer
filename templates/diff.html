@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Compare scans{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Scan diff</h1>
+  <p class="sub">Compare any two scans already stored in history - instant, no re-scan.
+  Perfect for <b>"update ke baad kya naya aya?"</b>: new permissions, new endpoints, new trackers,
+  new findings, score change.</p>
+</section>
+
+<section class="card">
+  <div class="diff-form">
+    <label>Version A (old)
+      <select id="selA" class="inp">
+        <option value="">-- choose --</option>
+        {% for it in items %}
+        <option value="{{ it.id }}">{{ it.app_label or it.filename }} ({{ it.score }}/{{ it.grade }}){% if it.version_name %}{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Version B (new)
+      <select id="selB" class="inp">
+        <option value="">-- choose --</option>
+        {% for it in items %}
+        <option value="{{ it.id }}">{{ it.app_label or it.filename }} ({{ it.score }}/{{ it.grade }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button id="cmp" class="btn">Compare</button>
+  </div>
+  <p class="muted">Tip: scan two versions of the same app (e.g. v1.0 and v1.1) and compare here.</p>
+</section>
+
+{% if d %}
+<section class="card">
+  <h2>Result</h2>
+  <table class="tbl">
+    <tr><th></th><th>A (old)</th><th>B (new)</th></tr>
+    <tr><td>App</td><td>{{ d.a.label or "?" }} {{ d.a.version or "" }}</td><td>{{ d.b.label or "?" }} {{ d.b.version or "" }}</td></tr>
+    <tr><td>Package</td><td>{{ d.a.package or "?" }}</td><td>{{ d.b.package or "?" }}</td></tr>
+    <tr><td>Score</td>
+      <td><b>{{ d.a.score }}</b> / {{ d.a.grade }} {% if d.a.verdict %}<span class="chip">{{ d.a.verdict }}</span>{% endif %}</td>
+      <td><b>{{ d.b.score }}</b> / {{ d.b.grade }} {% if d.b.verdict %}<span class="chip">{{ d.b.verdict }}</span>{% endif %}</td></tr>
+  </table>
+  {% if d.score_delta is not none %}
+  <p>{% if d.score_delta > 0 %}<span class="chip bad">risk +{{ d.score_delta }} (worse)</span>
+     {% elif d.score_delta < 0 %}<span class="chip ok">risk {{ d.score_delta }} (better)</span>
+     {% else %}<span class="chip">risk unchanged</span>{% endif %}</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h3>Permissions <span class="muted">({{ d.permissions.added | length }} added, {{ d.permissions.removed | length }} removed)</span></h3>
+  {% for p in d.permissions.added %}<span class="chip bad">+ {{ p }}</span> {% endfor %}
+  {% for p in d.permissions.removed %}<span class="chip ok">- {{ p }}</span> {% endfor %}
+  {% if not d.permissions.added and not d.permissions.removed %}<p class="muted">No permission changes.</p>{% endif %}
+
+  <h3 style="margin-top:14px">Endpoints / hosts <span class="muted">({{ d.hosts.added | length }} added, {{ d.hosts.removed | length }} removed)</span></h3>
+  {% for h in d.hosts.added[:60] %}<span class="chip bad">+ {{ h }}</span> {% endfor %}
+  {% for h in d.hosts.removed[:60] %}<span class="chip ok">- {{ h }}</span> {% endfor %}
+  {% if not d.hosts.added and not d.hosts.removed %}<p class="muted">No host changes.</p>{% endif %}
+
+  <h3 style="margin-top:14px">Trackers / SDKs <span class="muted">({{ d.trackers.added | length }} added)</span></h3>
+  {% for t in d.trackers.added %}<span class="chip bad">+ {{ t }}</span> {% endfor %}
+  {% for t in d.trackers.removed %}<span class="chip ok">- {{ t }}</span> {% endfor %}
+  {% if not d.trackers.added and not d.trackers.removed %}<p class="muted">No tracker changes.</p>{% endif %}
+
+  <h3 style="margin-top:14px">Known-vulnerable libraries (CVE)</h3>
+  {% for c in d.cve.added %}<span class="chip bad">+ {{ c }}</span> {% endfor %}
+  {% for c in d.cve.removed %}<span class="chip ok">- {{ c }}</span> {% endfor %}
+  {% if not d.cve.added and not d.cve.removed %}<p class="muted">No CVE-list changes.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h3>Findings only in B (new) <span class="muted">{{ d.findings.added | length }}</span></h3>
+  <table class="tbl">
+    <tr><th>Severity</th><th>Category</th><th>Finding</th></tr>
+    {% for f in d.findings.added[:80] %}
+    <tr><td><span class="sev {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.category }}</td><td>{{ f.title }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if not d.findings.added %}<p class="muted">Nothing new.</p>{% endif %}
+  <h3 style="margin-top:14px">Findings only in A (fixed/removed) <span class="muted">{{ d.findings.removed | length }}</span></h3>
+  <table class="tbl">
+    <tr><th>Severity</th><th>Category</th><th>Finding</th></tr>
+    {% for f in d.findings.removed[:80] %}
+    <tr><td><span class="sev {{ f.severity }}">{{ f.severity }}</span></td><td>{{ f.category }}</td><td>{{ f.title }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if not d.findings.removed %}<p class="muted">Nothing removed.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById("cmp").addEventListener("click", function () {
+  var a = document.getElementById("selA").value, b = document.getElementById("selB").value;
+  if (!a || !b) { alert("Choose both versions."); return; }
+  if (a === b) { alert("Pick two different scans."); return; }
+  window.location.href = "/diff/" + a + "/" + b;
+});
+</script>
+{% endblock %}
