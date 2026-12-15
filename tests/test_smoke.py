@@ -1,5 +1,4 @@
-"""
-Smoke test: scanner engine on a synthetic decompiled tree + FastAPI round
+"""Smoke test: scanner engine on a synthetic decompiled tree + FastAPI round
 trip with a mocked decompiler pipeline. Run from the repo root:
 
     python3 tests/test_smoke.py
