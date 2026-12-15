@@ -1,0 +1,13 @@
+{
+  "name": "APK Security Analyzer",
+  "short_name": "APK Analyzer",
+  "description": "Offline static APK security analysis: secrets, endpoints, permissions, CVEs, packers, malware verdict.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "/static/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/static/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
