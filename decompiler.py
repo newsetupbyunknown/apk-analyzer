@@ -60,11 +60,12 @@ def human_size(n):
 
 
 class DecompilerPipeline:
-    def __init__(self, apk_path, workdir, progress_cb=None):
+    def __init__(self, apk_path, workdir, progress_cb=None, mode="deep"):
         self.apk_path = Path(apk_path)
         self.workdir = Path(workdir)
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.cb = progress_cb or (lambda pct, msg: None)
+        self.mode = mode if mode in ("fast", "deep") else "deep"
         self.logs = {}
         self.warnings = []
         self.heap = os.environ.get("JAVA_MAX_HEAP", "1024m")
@@ -93,6 +94,7 @@ class DecompilerPipeline:
             "original_name": self.apk_path.name,
             "apk_size": self.apk_path.stat().st_size,
             "apk_size_human": human_size(self.apk_path.stat().st_size),
+            "scan_mode": self.mode,
             "splits": [],
             "permissions": [],
             "cert": {},
@@ -136,14 +138,22 @@ class DecompilerPipeline:
                 "Analysis will rely on apktool resources + smali."
             )
 
-        # ---- 6. apktool
-        self.cb(60, "Decoding resources & manifest (apktool)...")
-        apktool_dir, apktool_ok = self._apktool(apk)
-        result["apktool_dir"] = str(apktool_dir) if apktool_ok else None
-        if not apktool_ok:
+        # ---- 6. apktool (skipped in fast mode)
+        apktool_ok = False
+        if self.mode == "fast":
+            self.cb(60, "Fast mode: skipping resource decode (apktool)...")
             self.warnings.append(
-                "apktool decode failed - resources/manifest fallback limited."
+                "Fast scan mode: apktool resource decode skipped - manifest-driven checks "
+                "(cleartext, exported components, deep links) are limited in this mode."
             )
+        else:
+            self.cb(60, "Decoding resources & manifest (apktool)...")
+            apktool_dir, apktool_ok = self._apktool(apk)
+            result["apktool_dir"] = str(apktool_dir) if apktool_ok else None
+            if not apktool_ok:
+                self.warnings.append(
+                    "apktool decode failed - resources/manifest fallback limited."
+                )
 
         # ---- 7. permissions (aapt + manifest fallback)
         self.cb(82, "Collecting permissions...")
@@ -161,7 +171,7 @@ class DecompilerPipeline:
             "jadx": self._tool_version(["jadx", "--version"]),
             "apktool": self._tool_version(["apktool", "--version"]),
             "apksigner": self._tool_version(["apksigner", "--version"]),
-            "aapt": self._tool_version(["aapt", "version"], regex=r"Android Asset Packaging Tool \(aapt\) v([0-9.]+)"),
+            "aapt": self._tool_version(["aapt", "version"], regex=r"Android Asset Packaging Tool (aapt) v([0-9.]+)"),
         }
         self.cb(95, "Handing over to scanner...")
         return result
