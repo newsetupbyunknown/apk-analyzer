@@ -14,6 +14,17 @@ import re
 import time
 from pathlib import Path
 
+import rules as R
+import verdict as VERDICT
+
+# cheap per-line guard so the ~20 vendor secret regexes only run on lines that
+# can plausibly contain a credential
+SECRET_HINT = re.compile(
+    r"sk_live|rk_live|sk_test|glpat-|SG\.|sq0atp|sq0csp|\bEA[A-Za-z0-9]{40,}|ya29\.|"
+    r"apps\.googleusercontent\.com|mongodb(?:\+srv)?://|postgres|mysql://|redis://|"
+    r"ftp://|Authorization|Bearer |api[_-]?key|secret|password|passwd|pwd|passwd|token",
+    re.I)
+
 # --------------------------------------------------------------------------
 # configuration
 # --------------------------------------------------------------------------
@@ -454,8 +465,24 @@ class Scanner:
             "ips_found": 0,
             "scan_seconds": 0,
         }
+        self.stats["emails_found"] = 0
+        self.stats["utf16_strings"] = 0
+        self.stats["cve_hits"] = 0
         self.cleartext_hits = []
         self.bin_budget = MAX_BIN_TOTAL
+        self.emails = {}
+        self.cve_hits = {}
+        self.pkg_markers = {}      # packer family -> [evidence]
+        self.tamper_markers = {}   # tamper name -> [evidence]
+        self.manifest_intel = {"deep_links": [], "exported": [], "nsc": None,
+                               "exported_count": 0}
+        self.packers_found = []
+        self.tamper_found = []
+        self.frameworks_found = []
+        self.cve_list = []
+        self.verdict = {}
+        self.behavior_map = {"sources": [], "behaviors": [], "destinations": [],
+                             "edges": [], "note": ""}
 
     # ---------------- entry point ----------------
     def run(self):
@@ -571,6 +598,45 @@ class Scanner:
                                    rel, lineno, snippet,
                                    "Public keys pinned in code (common for license checks or pinning) - verify ownership.")
 
+            # --- vendor secret patterns (rules.SECRET_PATTERNS_EXTRA, hint-guarded) ---
+            if SECRET_HINT.search(low):
+                for rx, sev, label, note in R.SECRET_PATTERNS_EXTRA:
+                    for m in rx.finditer(line):
+                        val = (m.group(1) if m.lastindex else m.group(0)) or m.group(0)
+                        self.collector.add("secrets", label, sev, label, val[:160],
+                                           rel, lineno, snippet, note)
+
+            # --- email addresses ---
+            if "@" in line:
+                for m in R.RE_EMAIL.finditer(line):
+                    e = m.group(0).lower()
+                    if any(n in e for n in R.EMAIL_NOISE):
+                        continue
+                    self.emails[e] = self.emails.get(e, 0) + 1
+
+            # --- known-vulnerable library versions (hint-guarded) ---
+            if R.CVE_HINTS.search(line):
+                for entry in R.CVE_DB:
+                    for m in entry["find"].finditer(line):
+                        ver = next((g for g in m.groups() if g), None)
+                        if not ver:
+                            continue
+                        try:
+                            bad = entry["bad"](ver)
+                        except Exception:
+                            bad = False
+                        if not bad:
+                            continue
+                        key = "%s@%s" % (entry["lib"], ver)
+                        if key not in self.cve_hits:
+                            self.cve_hits[key] = {
+                                "lib": entry["lib"], "version": ver, "cve": entry["cve"],
+                                "sev": entry["sev"], "desc": entry["desc"], "fix": entry["fix"],
+                                "evidence": [rel],
+                            }
+                        elif rel not in self.cve_hits[key]["evidence"] and len(self.cve_hits[key]["evidence"]) < 3:
+                            self.cve_hits[key]["evidence"].append(rel)
+
             # --- base64 & hex ---
             for m in RE_B64.finditer(line):
                 s = m.group(0)
@@ -645,6 +711,9 @@ class Scanner:
                 d = m.group(0).lower().rstrip(".")
                 if any(t in d for t in ("android.", "kotlin.")) and d.count(".") >= 3:
                     continue  # java package chain
+                _lab, _kind = classify_host(d)
+                if _kind == "unknown" and R.is_fp_domain(d):
+                    continue  # java/kotlin class name or r.id-style token
                 self._add_endpoint(d, rel, lineno, scheme=None, domain_only=True)
             for m in RE_IPV4.finditer(line):
                 ip = m.group(0)
@@ -659,6 +728,8 @@ class Scanner:
                     continue
                 if octs == [0, 0, 0, 0] or octs[0] == 255:
                     continue
+                if R.looks_like_version_ip(ip):
+                    continue  # version strings / OIDs masquerading as IPs
                 self.stats["ips_found"] += 1
                 self._add_endpoint(ip, rel, lineno, scheme=None, ip=True)
 
@@ -711,6 +782,29 @@ class Scanner:
                 "onReceivedSslError ... proceed()", rel,
                 line_of(content.find("onReceivedSslError")), "",
                 "Certificate errors are bypassed in the WebView.")
+
+        # --- packer / tamper package hints (cheap substring probes) ---
+        for fam in R.PACKERS:
+            for pkg in fam["packages"]:
+                if pkg in content or pkg.replace("/", ".") in content:
+                    ev = "%s (%s)" % (rel, pkg)
+                    arr = self.pkg_markers.setdefault(fam["family"], [])
+                    if ev not in arr:
+                        arr.append(ev)
+        for ts in R.TAMPER_SIGNATURES:
+            ev_arr = None
+            for pkg in ts["packages"]:
+                if pkg in content or pkg.replace("/", ".") in content:
+                    ev_arr = ev_arr or self.tamper_markers.setdefault(ts["name"], [])
+                    ev = "%s (%s)" % (rel, pkg)
+                    if ev not in ev_arr:
+                        ev_arr.append(ev)
+            for st in ts["strings"]:
+                if st in content:
+                    ev_arr = ev_arr or self.tamper_markers.setdefault(ts["name"], [])
+                    ev = "%s (string: %s)" % (rel, st)
+                    if ev not in ev_arr:
+                        ev_arr.append(ev)
 
     # ---------------- helpers ----------------
     def _add_endpoint(self, value, rel, lineno, scheme=None, domain_only=False, ip=False):
@@ -832,9 +926,66 @@ class Scanner:
                 "AccessibilityService", rel, 0, "",
                 "Can read screen contents and auto-click UI - the standard banking-trojan capability.")
 
+        # --- deep-link inventory (intent-filter <data> tags) ---
+        deep = set()
+        for tag in re.finditer(r'<data\s+([^>]*?)/?>', content):
+            attrs = tag.group(1)
+            scheme = re.search(r'android:scheme="([^"]+)"', attrs)
+            if not scheme:
+                continue
+            host = re.search(r'android:host="([^"]+)"', attrs)
+            deep.add("%s://%s" % (scheme.group(1), host.group(1) if host else "*"))
+        if deep:
+            self.manifest_intel["deep_links"] = sorted(deep)[:40]
+
+        # --- exported components detail ---
+        exported_detail = []
+        for m in re.finditer(r'<(activity|activity-alias|service|receiver|provider)\b[^>]*android:name="([^"]+)"[^>]*>', content):
+            tag = m.group(0)
+            if 'android:exported="true"' in tag:
+                exported_detail.append({
+                    "kind": m.group(1),
+                    "name": m.group(2),
+                    "has_permission": 'android:permission=' in tag,
+                })
+        self.manifest_intel["exported"] = exported_detail[:40]
+        self.manifest_intel["exported_count"] = len(exported_detail)
+
+        # --- network security config ---
+        nsc = re.search(r'android:networkSecurityConfig="([^"]+)"', content)
+        if nsc:
+            self.manifest_intel["nsc"] = nsc.group(1)
+
+    @staticmethod
+    def _utf16_strings(blob, min_len=8):
+        """Extract UTF-16LE printable runs (very common inside classes.dex and
+        native Android libraries; invisible to a plain ASCII strings pass)."""
+        out = []
+        n = len(blob)
+        i = 0
+        cur = bytearray()
+        while i + 1 < n:
+            lo, hi = blob[i], blob[i + 1]
+            if hi == 0 and 32 <= lo < 127:
+                cur.append(lo)
+                i += 2
+            else:
+                if len(cur) >= min_len:
+                    out.append(cur.decode("ascii", "ignore"))
+                cur = bytearray()
+                i += 1  # step one byte to resync
+        if len(cur) >= min_len:
+            out.append(cur.decode("ascii", "ignore"))
+        return out
+
     def _scan_binary(self, blob, rel):
         text = blob.decode("latin-1", errors="ignore")
-        for s in re.findall(r'[\x20-\x7e]{8,}', text):
+        strings = re.findall(r'[\x20-\x7e]{8,}', text)
+        u16 = self._utf16_strings(blob)
+        if u16:
+            self.stats["utf16_strings"] += len(u16)
+            strings += u16
+        for s in strings:
             for m in RE_AWS.finditer(s):
                 self.collector.add("secrets", "AWS access key", "critical",
                                    "AWS access key in binary %s" % Path(rel).name, m.group(0), rel, None, "",
@@ -854,6 +1005,35 @@ class Scanner:
             for m in RE_DC.finditer(s):
                 self.collector.add("secrets", "Discord webhook", "critical",
                                    "Discord webhook in binary", m.group(0)[:100], rel, None, "")
+            # vendor secret patterns in native code / dex strings
+            if SECRET_HINT.search(s):
+                for rx, sev, label, note in R.SECRET_PATTERNS_EXTRA:
+                    for m in rx.finditer(s):
+                        val = (m.group(1) if m.lastindex else m.group(0)) or m.group(0)
+                        self.collector.add("secrets", label, sev,
+                                           "%s (in binary)" % label, val[:160], rel, None, "", note)
+            # vulnerable library version banners in native code
+            if R.CVE_HINTS.search(s):
+                for entry in R.CVE_DB:
+                    for m in entry["find"].finditer(s):
+                        ver = next((g for g in m.groups() if g), None)
+                        if not ver:
+                            continue
+                        try:
+                            bad = entry["bad"](ver)
+                        except Exception:
+                            bad = False
+                        if not bad:
+                            continue
+                        key = "%s@%s" % (entry["lib"], ver)
+                        if key not in self.cve_hits:
+                            self.cve_hits[key] = {
+                                "lib": entry["lib"], "version": ver, "cve": entry["cve"],
+                                "sev": entry["sev"], "desc": entry["desc"], "fix": entry["fix"],
+                                "evidence": [rel],
+                            }
+                        elif rel not in self.cve_hits[key]["evidence"] and len(self.cve_hits[key]["evidence"]) < 3:
+                            self.cve_hits[key]["evidence"].append(rel)
             for m in RE_URL.finditer(s):
                 self._add_endpoint(m.group(0).rstrip(".,;:)]}'\"\\\\"), rel, None,
                                    scheme=m.group(0).split(":")[0])
@@ -861,7 +1041,7 @@ class Scanner:
                 ip = m.group(0)
                 parts = ip.split(".")
                 if len(parts) == 4 and all(p.isdigit() and int(p) <= 255 for p in parts):
-                    if not (ip.startswith("127.") or ip == "0.0.0.0"):
+                    if not (ip.startswith("127.") or ip == "0.0.0.0") and not R.looks_like_version_ip(ip):
                         self._add_endpoint(ip, rel, None, ip=True)
 
     # ---------------- post-scan aggregation ----------------
@@ -947,7 +1127,7 @@ class Scanner:
             ev = [rp for rp in self.relpaths if rp.startswith(("jadx/sources/" + prefix,
                                                               "apktool/smali" + prefix.replace("/", "/")))][:5]
             if not ev:
-                ev = [rp for rp in self.relpaths if ("/" + prefix + "/") in ("/" + rp)] [:5]
+                ev = [rp for rp in self.relpaths if ("/" + prefix + "/") in ("/" + rp)][:5]
             if ev:
                 self.trackers.append({"package": prefix.replace("/", "."), "name": label,
                                       "kind": kind, "evidence": ev[:3]})
@@ -958,6 +1138,132 @@ class Scanner:
             "entries": entries,
             "flags": flags,
             "points": perm_points,
+        }
+
+        # ---- packers / tamper / frameworks (file signatures + content markers)
+        joined_paths = "\n".join(rp.lower() for rp in self.relpaths)
+        packers = []
+        for fam in R.PACKERS:
+            file_hits = []
+            for sig in fam["files"]:
+                sig_l = sig.lower()
+                if sig_l in joined_paths:
+                    file_hits += [rp for rp in self.relpaths if sig_l in rp.lower()][:3]
+            ev = self.pkg_markers.get(fam["family"]) or file_hits
+            if ev:
+                packers.append({"family": fam["family"], "evidence": ev[:4]})
+        self.packers_found = packers
+        if packers:
+            add("code_risks", "Packer / protector", "medium",
+                "Commercial packer detected: %s" % ", ".join(p["family"] for p in packers),
+                "", None, None, "",
+                "A packer/protector encrypts or hides the real dex payload - static analysis sees "
+                "only the loader. Treat source-level findings as INCOMPLETE for this app.")
+
+        tamper = []
+        for ts in R.TAMPER_SIGNATURES:
+            file_hits = []
+            for sig in ts["files"]:
+                sig_l = sig.lower()
+                if sig_l in joined_paths:
+                    file_hits += [rp for rp in self.relpaths if sig_l in rp.lower()][:3]
+            ev = self.tamper_markers.get(ts["name"]) or file_hits
+            if ev:
+                tamper.append({"name": ts["name"], "evidence": ev[:4]})
+        self.tamper_found = tamper
+        if tamper:
+            add("code_risks", "Tampering / hooking", "high",
+                "Patch/hook framework detected: %s" % ", ".join(t["name"] for t in tamper),
+                "", None, None, "",
+                "Signatures of APK patching/hooking frameworks are present - this build appears "
+                "modified after the developer released it (SSL bypass, ad removal, injected hooks).")
+
+        frameworks = []
+        for fw in R.FRAMEWORKS:
+            hit = any(sig.lower() in joined_paths for sig in fw["files"]) or any(
+                pkg in joined_paths for pkg in fw["packages"])
+            if hit:
+                frameworks.append(fw["name"])
+        self.frameworks_found = frameworks
+
+        # ---- CVE list finalize (sorted by severity)
+        sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+        self.cve_list = sorted(self.cve_hits.values(),
+                               key=lambda c: sev_rank.get(c["sev"], 9))
+        self.stats["cve_hits"] = len(self.cve_list)
+        for c in self.cve_list[:15]:
+            add("code_risks", "Vulnerable library", c["sev"] if c["sev"] != "info" else "low",
+                "%s %s - known-issue version (%s)" % (c["lib"], c["version"], c["cve"]),
+                ", ".join(c["evidence"])[:200], None, None, "", c["desc"],
+                norm="cve:%s@%s" % (c["lib"], c["version"]))
+
+        # ---- emails stat
+        self.stats["emails_found"] = len(self.emails)
+
+        # ---- malware-family verdict
+        endpoint_groups = self.endpoints.finalize()
+        self.verdict = VERDICT.build_verdict(
+            self.collector.items, self.perm_analysis, endpoint_groups, self.trackers,
+            self.p.get("cert") or {}, self.packers_found, self.tamper_found, self.stats)
+
+        # ---- behavior data-flow map (sources -> behaviors -> destinations)
+        self._build_behavior_map(endpoint_groups)
+
+    # ---------------- behavior map ----------------
+    def _build_behavior_map(self, endpoint_groups):
+        perm = getattr(self, "perm_analysis", {"entries": []})
+        perm_names = {e["name"] for e in perm.get("entries", [])}
+        label_of = {e["name"]: e["note"] or e["name"].replace("android.permission.", "")
+                    for e in perm.get("entries", [])}
+
+        def p(x):
+            return "android.permission." + x in perm_names
+
+        # sources (what the app can take)
+        sources = []
+        for short, perms in [
+            ("SMS messages", ["READ_SMS", "RECEIVE_SMS"]),
+            ("Contacts", ["READ_CONTACTS"]),
+            ("Call history", ["READ_CALL_LOG"]),
+            ("Microphone", ["RECORD_AUDIO"]),
+            ("Camera", ["CAMERA"]),
+            ("Precise location", ["ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]),
+        ]:
+            if any(p(x) for x in perms):
+                sources.append(short)
+
+        # behaviors detected in code
+        cats = {f["category"] for f in self.collector.items}
+        behaviors = []
+        for cat, label in [
+            ("Device identifiers", "Device identifiers (IMEI/Android ID)"),
+            ("Reads the clipboard", "Clipboard read"),
+            ("Dynamic code loading (DexClassLoader)", "Dynamic code loading"),
+            ("Executes OS commands", "OS command execution"),
+        ]:
+            if cat in cats and label:
+                behaviors.append(label)
+
+        # destinations (where data can go)
+        dests = []
+        by_kind = {g["kind"]: g for g in endpoint_groups}
+        for kind in ("backend", "unknown"):
+            for item in by_kind.get(kind, {}).get("items", [])[:6]:
+                dests.append(item["host"])
+
+        edges = []
+        if sources and behaviors:
+            edges.append({"from": "sources", "to": "behaviors", "label": "collect"})
+        if behaviors and dests and p("INTERNET"):
+            edges.append({"from": "behaviors", "to": "destinations", "label": "send over INTERNET"})
+        elif sources and dests and p("INTERNET"):
+            edges.append({"from": "sources", "to": "destinations", "label": "possible exfil"})
+
+        note = ("Diagram is heuristic: left = sensitive data the app may access (from permissions), "
+                "middle = collection behaviors found in code, right = network destinations found in code.")
+        self.behavior_map = {
+            "sources": sources, "behaviors": behaviors, "destinations": dests,
+            "edges": edges, "note": note, "has_internet": p("INTERNET"),
         }
 
     # ---------------- exfiltration narrative ----------------
@@ -1054,6 +1360,8 @@ def analyze(pipeline, progress_cb=None):
         "target_sdk": pipeline.get("target_sdk"),
         "launchable_activity": pipeline.get("launchable_activity"),
         "splits": pipeline.get("splits") or [],
+        "frameworks": sc.frameworks_found,
+        "scan_mode": pipeline.get("scan_mode", "deep"),
         "tool_versions": pipeline.get("tool_versions") or {},
         "duration_sec": round(time.time() - (pipeline.get("_t0") or time.time()), 1),
         "warnings": pipeline.get("warnings") or [],
@@ -1071,6 +1379,10 @@ def analyze(pipeline, progress_cb=None):
     return {
         "meta": meta,
         "score": score,
+        "verdict": sc.verdict,
+        "cve": sc.cve_list,
+        "packers": sc.packers_found,
+        "tamper": sc.tamper_found,
         "permissions": sc.perm_analysis,
         "cert": pipeline.get("cert") or {},
         "findings": findings[:RENDER_CAP],
@@ -1079,5 +1391,9 @@ def analyze(pipeline, progress_cb=None):
                       "summary_counts": {g["kind"]: sum(i["count"] for i in g["items"]) for g in endpoints}},
         "trackers": sc.trackers,
         "exfiltration": sc.exfiltration(),
+        "manifest_intel": sc.manifest_intel,
+        "behavior_map": sc.behavior_map,
+        "emails": [{"email": k, "count": v} for k, v in
+                   sorted(sc.emails.items(), key=lambda kv: -kv[1])[:60]],
         "files_most_flagged": [{"file": f, "count": c} for f, c in top_files],
     }
