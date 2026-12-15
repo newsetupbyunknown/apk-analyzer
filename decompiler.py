@@ -171,7 +171,7 @@ class DecompilerPipeline:
             "jadx": self._tool_version(["jadx", "--version"]),
             "apktool": self._tool_version(["apktool", "--version"]),
             "apksigner": self._tool_version(["apksigner", "--version"]),
-            "aapt": self._tool_version(["aapt", "version"], regex=r"Android Asset Packaging Tool (aapt) v([0-9.]+)"),
+            "aapt": self._tool_version(["aapt", "version"], regex=r"Android Asset Packaging Tool \\(aapt\\) v([0-9.]+)"),
         }
         self.cb(95, "Handing over to scanner...")
         return result
